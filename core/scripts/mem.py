@@ -308,6 +308,7 @@ def cmd_digest(args) -> int:
 
 # 解析规则只在 l2fact 里维护一份；这里保留同名引用，count_facts 等旧调用点不用改。
 FACT_RE = _l2.FACT_RE
+SLOT_RE = re.compile(r"^[A-Za-z0-9_.-]{1,120}$")   # slot 是机器键，不是给人读的标题
 
 
 def l2_path(scope: str) -> str:
@@ -344,8 +345,47 @@ def l2_facts(scope: str) -> list[dict]:
 
 def assess_l2(scope: str) -> dict:
     """L2 的可用性与冲突：只读，不落盘。known 就是"当前还能读到的 L1"。"""
-    known = {r.get("turn_id") for r in read_l1(scope)}
-    return _l2.assess(l2_facts(scope), known, load_tombstones().keys())
+    rows = read_l1(scope)
+    known = {r.get("turn_id") for r in rows}
+    excerpts = {r.get("turn_id"): (r.get("excerpt") or r.get("summary") or "")
+                for r in rows}
+    return _l2.assess(l2_facts(scope), known, load_tombstones().keys(),
+                      l2_quotes(), excerpts)
+
+
+def l2_quotes() -> dict[str, dict]:
+    """读 quote 侧车：{fac: 记录}。文件不存在返回 {}；坏行只警告。"""
+    path = os.path.join(STATE_DIR, "l2-quotes.jsonl")
+    out: dict[str, dict] = {}
+    if not os.path.exists(path):
+        return out
+    try:
+        with open(path, "r", encoding="utf-8-sig", errors="replace") as f:
+            for lineno, line in enumerate(f, 1):
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except Exception:
+                    print(f"[warn] quote 侧车第 {lineno} 行不是合法 JSON，已跳过", file=sys.stderr)
+                    continue
+                fac = str(rec.get("fac") or "")
+                if fac:
+                    out[fac] = rec
+    except Exception as exc:
+        print(f"[warn] 读取 quote 侧车失败 {path}: {exc}", file=sys.stderr)
+    return out
+
+
+def append_quote(fac: str, ev: str, quote: str) -> str:
+    """追加一条摘录到侧车（明文 jsonl，不塞进 L2 正文，保持 markdown 可读）。"""
+    os.makedirs(STATE_DIR, exist_ok=True)
+    path = os.path.join(STATE_DIR, "l2-quotes.jsonl")
+    with open(path, "a", encoding="utf-8", newline="\n") as f:
+        f.write(json.dumps({"v": 1, "fac": fac, "ev": ev, "quote": quote},
+                           ensure_ascii=False) + "\n")
+    return path
 
 
 def _stale_payload(scope: str, res: dict) -> dict:
@@ -362,6 +402,7 @@ def _stale_payload(scope: str, res: dict) -> dict:
             for it in res["items"]
         ],
         "conflicts": res["conflicts"],
+        "orphan_quotes": res.get("orphan_quotes", []),
     }
 
 
@@ -379,20 +420,59 @@ def cmd_fact_add(args) -> int:
     if not evidence:
         print("[error] 必须提供 --evidence（L1 的 turn_id）", file=sys.stderr)
         return 2
-    known = {r.get("turn_id") for r in read_l1(scope)}
-    missing = [e for e in evidence if e not in known]
+
+    slot = (getattr(args, "slot", None) or "").strip()
+    if slot and not SLOT_RE.match(slot):
+        print("[error] slot 只能包含字母数字和 _ . -（1-120 字符）", file=sys.stderr)
+        return 2
+
+    quote = (getattr(args, "quote", None) or "").strip()
+    if quote:
+        if len(evidence) != 1:
+            print("[error] --quote 只能配单条 --evidence（多证据时引用歧义无法消除）",
+                  file=sys.stderr)
+            return 2
+        if not 1 <= len(quote) <= 200:
+            print("[error] --quote 长度需在 1–200 字之间", file=sys.stderr)
+            return 2
+
+    rows = {r.get("turn_id"): r for r in read_l1(scope)}
+    missing = [e for e in evidence if e not in rows]
     if missing:
         print(f"[error] 证据不存在: {', '.join(missing)}", file=sys.stderr)
         return 2
+
+    if quote:
+        rec = rows[evidence[0]]
+        excerpt = rec.get("excerpt") or rec.get("summary") or ""
+        if _l2.normalize(quote) not in _l2.normalize(excerpt):
+            msg = "[error] 摘录未出现在该轮记录中"
+            if excerpt.endswith("…[截断]"):
+                msg += "（该轮 excerpt 已截断到 800 字符，换一条更靠前的原文）"
+            print(msg, file=sys.stderr)
+            return 2
+
     text = " ".join(args.text.split())
     day = dt.date.today().isoformat()
     path = l2_path(scope)
     new_file = not os.path.exists(path)
+    comment = f"ev: {','.join(evidence)}"
+    if slot:
+        comment += f"; slot: {slot}"
     with open(path, "a", encoding="utf-8") as f:
         if new_file:
             f.write(f"# L2 事实 · scope={scope}\n\n")
-        f.write(f"- {day} · {text} <!-- ev: {','.join(evidence)} -->\n")
+        f.write(f"- {day} · {text} <!-- {comment} -->\n")
     print(f"已写入 L2：{text[:60]}")
+
+    if quote:
+        fac = _l2.fact_key(day, text, evidence)
+        try:
+            append_quote(fac, evidence[0], quote)
+            print(f"已记录摘录：{quote[:40]}（{fac}）")
+        except Exception as exc:
+            print(f"[warn] quote 侧车写入失败（L2 已写入，该事实不会被字面校验）: {exc}",
+                  file=sys.stderr)
     return 0
 
 
@@ -438,10 +518,7 @@ def cmd_verify(args) -> int:
     as_json = bool(getattr(args, "json", False))
     stream = sys.stderr if as_json else sys.stdout   # --json 时 stdout 必须是纯 JSON
 
-    if os.path.exists(path):
-        res = assess_l2(scope)
-    else:
-        res = {"total": 0, "usable": 0, "broken": 0, "items": [], "conflicts": []}
+    res = assess_l2(scope)
     state_path = write_stale(scope, res)
 
     for it in res["items"]:
@@ -452,6 +529,9 @@ def cmd_verify(args) -> int:
         if c.get("excluded_stale"):
             line += f"；另有 {len(c['excluded_stale'])} 条 stale 未参与判定"
         print(line, file=stream)
+    if res.get("orphan_quotes"):
+        print(f"[warn] {len(res['orphan_quotes'])} 条 quote 记录找不到对应事实"
+              f"（L2 正文改过字就会这样，侧车键随正文漂移）", file=stream)
 
     if as_json:
         print(json.dumps(_stale_payload(scope, res), ensure_ascii=False, indent=2))
@@ -1350,6 +1430,10 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "fact-add":
             sp.add_argument("--text", required=True)
             sp.add_argument("--evidence", required=True)
+            sp.add_argument("--slot", default=None,
+                            help="稳定的语义键（字母数字 _ . -，1-120 字符），同键多值即冲突")
+            sp.add_argument("--quote", default=None,
+                            help="该事实所依据的原文片段（1-200 字，只能配单条 --evidence）")
         if name == "profile":
             sp.add_argument("--build", action="store_true", help="生成 profile.md 与 recent.md")
             sp.add_argument("--check", action="store_true", help="严格校验画像结构（0/1/3）")

@@ -159,6 +159,148 @@ class Assess(unittest.TestCase):
         self.assertEqual(1, len(res["conflicts"][0]["excluded_stale"]))
 
 
+class SlotAndQuote(unittest.TestCase):
+    """P1 的写入端与 P3 的摘录校验（读取端在 l2fact 的单测里已覆盖）。"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="rl-l2sq-")
+        self.root = fixtures.build("F-empty", os.path.join(self.tmp, "c"))
+        self.assertEqual(0, run(["init"], self.root).returncode, "init 失败")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _l2(self):
+        return os.path.join(self.root, "记忆", "data", "L2", "default.md")
+
+    def _l2_text(self):
+        if not os.path.exists(self._l2()):
+            return ""
+        with open(self._l2(), encoding="utf-8") as f:
+            return f.read()
+
+    def _quotes(self):
+        path = os.path.join(self.root, "记忆", "data", "state", "l2-quotes.jsonl")
+        if not os.path.exists(path):
+            return []
+        with open(path, encoding="utf-8") as f:
+            return [json.loads(l) for l in f if l.strip()]
+
+    def _stale(self):
+        path = os.path.join(self.root, "记忆", "data", "state", "l2-stale.json")
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_slot_written_into_comment(self):
+        tid = note(self.root, "第一轮：ControlNet 的注入发生在 UNet 每一层")
+        proc = run(["fact-add", "--text", "ControlNet 必须配合 prompt",
+                    "--evidence", tid, "--slot", "controlnet.prompt"], self.root)
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        raw = [l for l in self._l2_text().splitlines() if l.startswith("- ")]
+        self.assertEqual(1, len(raw))
+        self.assertIn("; slot: controlnet.prompt -->", raw[0])
+        fact = l2fact.parse_fact(raw[0])
+        self.assertEqual({"slot": "controlnet.prompt"}, fact["meta"])
+        self.assertEqual([tid], fact["ev"])
+
+    def test_invalid_slot_rejected_without_write(self):
+        tid = note(self.root, "第一轮")
+        proc = run(["fact-add", "--text", "结论", "--evidence", tid,
+                    "--slot", "bad key"], self.root)
+        self.assertEqual(2, proc.returncode)
+        self.assertIn("slot", proc.stderr)
+        self.assertFalse(os.path.exists(self._l2()), "非法 slot 仍然写了 L2")
+
+    def test_slot_conflict_visible_and_not_resolved(self):
+        t1 = note(self.root, "第一轮：ControlNet 的注入位置")
+        t2 = note(self.root, "第二轮：prompt 的作用")
+        run(["fact-add", "--text", "ControlNet 必须配合 prompt",
+             "--evidence", t1, "--slot", "controlnet.prompt"], self.root)
+        run(["fact-add", "--text", "ControlNet 可以不用 prompt",
+             "--evidence", t2, "--slot", "controlnet.prompt"], self.root)
+
+        out = run(["fact-list"], self.root).stdout
+        self.assertIn("slot 冲突 1 组", out)
+        self.assertIn("必须配合", out)
+        self.assertIn("可以不用", out)   # 冲突不裁决：两条都照样输出
+
+        proc = run(["verify"], self.root)
+        self.assertEqual(0, proc.returncode)
+        self.assertIn("[冲突] slot=controlnet.prompt", proc.stdout)
+        self.assertIn("2 条并存", proc.stdout)
+        self.assertEqual(1, run(["verify", "--conflicts-as-error"], self.root).returncode)
+        self.assertEqual(1, len(self._stale()["conflicts"]))
+
+    def test_quote_must_appear_in_excerpt(self):
+        tid = note(self.root, "第一轮：ControlNet 的注入发生在 UNet 每一层")
+        good = run(["fact-add", "--text", "注入发生在 UNet 每一层",
+                    "--evidence", tid, "--quote", "注入发生在 UNet 每一层"], self.root)
+        self.assertEqual(0, good.returncode, good.stderr)
+        self.assertEqual(1, len(self._quotes()))
+        self.assertEqual(tid, self._quotes()[0]["ev"])
+
+        before = self._l2_text()
+        bad = run(["fact-add", "--text", "另一条结论", "--evidence", tid,
+                   "--quote", "这句话不在记录里"], self.root)
+        self.assertEqual(2, bad.returncode)
+        self.assertIn("摘录未出现在该轮记录中", bad.stderr)
+        self.assertEqual(before, self._l2_text(), "校验失败仍然写了 L2")
+
+    def test_quote_normalizes_whitespace(self):
+        tid = note(self.root, "第一轮：ControlNet 的注入发生在 UNet 每一层")
+        proc = run(["fact-add", "--text", "注入位置", "--evidence", tid,
+                    "--quote", "注入发生在   UNet\n每一层"], self.root)
+        self.assertEqual(0, proc.returncode, proc.stderr)
+
+    def test_quote_requires_single_evidence(self):
+        t1 = note(self.root, "第一轮")
+        t2 = note(self.root, "第二轮")
+        proc = run(["fact-add", "--text", "结论", "--evidence", "%s,%s" % (t1, t2),
+                    "--quote", "第一轮"], self.root)
+        self.assertEqual(2, proc.returncode)
+        self.assertIn("单条", proc.stderr)
+
+    def test_quote_length_limit(self):
+        tid = note(self.root, "第一轮")
+        proc = run(["fact-add", "--text", "结论", "--evidence", tid,
+                    "--quote", "字" * 201], self.root)
+        self.assertEqual(2, proc.returncode)
+        self.assertIn("1–200", proc.stderr)
+
+    def test_quote_drift_detected(self):
+        tid = note(self.root, "第一轮：导数定义")
+        text = "导数的几何意义是切线斜率"
+        day = "2026-11-30"
+        with open(self._l2(), "a", encoding="utf-8") as f:
+            f.write("- %s · %s <!-- ev: %s -->\n" % (day, text, tid))
+        fac = l2fact.fact_key(day, text, [tid])
+        quotes = os.path.join(self.root, "记忆", "data", "state", "l2-quotes.jsonl")
+        os.makedirs(os.path.dirname(quotes), exist_ok=True)
+        with open(quotes, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"v": 1, "fac": fac, "ev": tid,
+                                "quote": "这句不在摘录里"}, ensure_ascii=False) + "\n")
+
+        out = run(["fact-list", "--all"], self.root).stdout
+        self.assertIn("[stale: quote_drift]", out)
+        proc = run(["verify"], self.root)
+        self.assertEqual(1, proc.returncode)
+        self.assertEqual(["quote_drift"], self._stale()["items"][0]["reasons"])
+
+    def test_orphan_quote_warns(self):
+        tid = note(self.root, "第一轮：ControlNet 的注入发生在 UNet 每一层")
+        run(["fact-add", "--text", "注入发生在 UNet 每一层", "--evidence", tid,
+             "--quote", "注入发生在 UNet 每一层"], self.root)
+        # 改正文 → fac 漂移 → 侧车条目找不到对应事实
+        raw = [l for l in self._l2_text().splitlines() if l.startswith("- ")][0]
+        with open(self._l2(), "w", encoding="utf-8", newline="\n") as f:
+            f.write(raw.replace("注入发生在 UNet 每一层", "改过的结论") + "\n")
+        proc = run(["verify"], self.root)
+        self.assertIn("条 quote 记录找不到对应事实", proc.stdout)
+        # 改过正文的事实本身证据齐全，不该被判 stale；漂移的是侧车键
+        self.assertEqual([], self._stale()["items"][0]["reasons"])
+        self.assertEqual(1, len(self._stale()["orphan_quotes"]))
+
+
 class Commands(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="rl-l2-")

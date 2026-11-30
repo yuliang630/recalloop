@@ -60,14 +60,22 @@ def parse_fact(line: str) -> dict | None:
             "fac": fact_key(day, text, evs)}
 
 
-def assess(items: list[dict], known, tombstoned=()) -> dict:
+def normalize(text: str) -> str:
+    """折叠空白后比较：摘录是多条消息拼的，换行/连续空格差异不该算失配。"""
+    return " ".join(str(text or "").split())
+
+
+def assess(items: list[dict], known, tombstoned=(), quotes=None, excerpts=None) -> dict:
     """就地标注可用性并计算冲突；只读，不落盘。
 
     items 是 parse_fact 的结果外加 line（和 raw）。known 是当前还能读到的
     L1 turn_id 集合；tombstoned 是被墓碑覆盖的 turn_id 集合。
+    quotes 是 {fac: quote 记录}（P3 侧车），excerpts 是 {turn_id: excerpt}。
     """
     known = set(known or ())
     tombs = set(tombstoned or ())
+    quotes = quotes or {}
+    excerpts = excerpts or {}
     for it in items:
         reasons: list[str] = []
         evs = it.get("ev") or []
@@ -83,6 +91,12 @@ def assess(items: list[dict], known, tombstoned=()) -> dict:
                     reasons.append("tombstoned")
                 else:
                     reasons.append("evidence_missing")
+        if not reasons:
+            rec = quotes.get(it["fac"])
+            if rec:
+                ev = str(rec.get("ev") or (it["ev"][0] if it["ev"] else ""))
+                if normalize(rec.get("quote")) not in normalize(excerpts.get(ev, "")):
+                    reasons.append("quote_drift")
         it["usable"] = not reasons
         it["reasons"] = reasons
 
@@ -107,10 +121,12 @@ def assess(items: list[dict], known, tombstoned=()) -> dict:
             })
 
     broken = sum(1 for it in items if not it["usable"])
+    facs = {it["fac"] for it in items}
     return {
         "total": len(items),
         "usable": len(items) - broken,
         "broken": broken,
         "items": items,
         "conflicts": conflicts,
+        "orphan_quotes": sorted(f for f in quotes if f not in facs),
     }

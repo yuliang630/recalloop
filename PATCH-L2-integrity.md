@@ -829,8 +829,56 @@ $ python probe.py             → L1 1 个文件 / 2 条记录（墓碑不计数
 
 遗留问题：无（附录 B 的 4 条属于后续版本，不在本次范围）。
 
-### 未完成（下一轮）
+### P1 完成 — 2026-11-30
 
-- **P1（slot 冲突写入端）**：`l2fact.assess` 已经完整实现冲突计算（含 `excluded_stale`），`verify`/`fact-list` 已经会输出；只差 `cmd_fact_add --slot` 的写入与合法性校验（`[A-Za-z0-9_.-]{1,120}`，非法返回 2 且不写文件）。当前 `--slot` 参数不存在，用手写 L2 行可验证读取端行为。
-- **P3（quote 字面校验）**：未实现。`assess` 的第三种 reason 与 `state/l2-quotes.jsonl` 侧车都没有落地。
-- **版本号**：按第 7 节，四个 P 全部完成后再把 `VERSION.json` 升到 `0.3.0`；本次保持 `0.2.0`，`TECH.md` 的版本历史未加条目。
+改动文件：
+
+- `core/scripts/mem.py`：`SLOT_RE`、`cmd_fact_add`（`--slot` 合法性校验 + 写入注释）、`build_parser`
+- 读取端已在 P0 落地（`l2fact.assess` 的冲突计算、`excluded_stale`、`verify`/`fact-list` 输出），本步只补写入端
+
+测试：`tests/profile/l2/test_stale.py` 新增 4 例（写入格式、非法 slot 不落盘、冲突可见且不裁决、`--conflicts-as-error`）
+
+手工验收（逐条对上 4.6）：
+
+```
+$ fact-add … --slot controlnet.prompt   （两条结论相反）
+$ verify          → [冲突] slot=controlnet.prompt：FAC-…, FAC-…（2 条并存，需人工裁决） exit=0
+$ verify --conflicts-as-error           → exit=1
+$ fact-add … --slot "bad key"           → [error] slot 只能包含字母数字和 _ . -  exit=2（L2 未写）
+$ fact-add … --slot <121 字符>          → exit=2
+```
+
+遗留问题：无。
+
+### P3 完成 — 2026-11-30
+
+改动文件：
+
+- `core/scripts/l2fact.py`：`normalize`、`assess` 增加 `quotes`/`excerpts` 入参与 `quote_drift`、返回值增加 `orphan_quotes`
+- `core/scripts/mem.py`：`l2_quotes`、`append_quote`、`assess_l2` 传入摘录、`cmd_fact_add` 的 `--quote` 校验与侧车写入、`cmd_verify` 的孤儿提示、`_stale_payload` 增加 `orphan_quotes`、`build_parser`
+
+新增文件：无（侧车是运行时文件 `state/l2-quotes.jsonl`）
+
+测试：`tests/profile/l2/test_stale.py` 新增 5 例（必须命中、空白归一化、单证据限制、长度限制、`quote_drift`、孤儿提示）
+
+手工验收（逐条对上 6.6）：
+
+```
+$ fact-add … --quote "这句话不在记录里"  → [error] 摘录未出现在该轮记录中  exit=2（L2 未变）
+$ fact-add … --quote "注入发生在 UNet 每一层" → 已写入 L2 / 已记录摘录（FAC-…） exit=0
+$ verify                                 → 无 quote_drift
+$ 手工改正文一个字                        → verify: [warn] 1 条 quote 记录找不到对应事实
+```
+
+遗留问题：`excerpt` 超过 800 字符会带 `…[截断]`，落在后半段的引用无法通过校验——报错信息已经区分这种情况并提示换更靠前的原文（附录 B 第 4 条与此无关，属检索侧）。
+
+### 发布 — 2026-11-30
+
+- `VERSION.json`：`0.3.0` / `released: 2026-11-30`；`capabilities` 增加 `l2_integrity`；`limits` 增加"forget 是逻辑删除"
+- `TECH.md`：版本历史补 0.3.0；state 表补 `l2-quotes.jsonl`
+- `README.md`：L2 段补 `--slot` / `--quote` 语义；中英文 `forget` 说明已在 P2 改完
+- 全量测试：85 tests, OK
+
+### 未完成
+
+无。四个 P 全部落地。附录 B 的 4 条（墓碑完整性、墓碑增长、`fact-rebind`、检索侧前提）属于后续版本，不在 0.3.0 范围。

@@ -1,8 +1,8 @@
 {
   "name": "Recalloop",
   "display_name": "Recalloop · 忆环 / Personalized Learning Plugin for AI Agents",
-  "version": "0.2.0",
-  "released": "2026-11-28",
+  "version": "0.3.0",
+  "released": "2026-11-30",
   "stage": "beta",
   "kind": "agent-extension-pack",
   "summary": "A learning plugin for AI agents: memory, mastery grading, material retrieval, review scheduling, artifact scaffolding.",
@@ -109,6 +109,7 @@
   },
   "capabilities": {
     "memory": "Writes L1 and injects the learner profile; the profile is rebuilt by `mem.py profile --build` (after `digest` or on demand); works with or without host hooks — `boot` reports the active channel (hook / MCP / CLI / files) and `note` covers hook-less hosts",
+    "l2_integrity": "L2 facts carry L1 evidence; `verify` marks facts unusable when their evidence is missing or tombstoned and writes `state/l2-stale.json`; `fact-list` hides unusable facts unless `--all`; optional `--slot` reports conflicts without resolving them; optional `--quote` checks a literal excerpt against L1; `forget` is a tombstone (`L1/_tombstones.jsonl`), so L1 is never rewritten",
     "profile": "Four-section learner profile (goals, mastery, weak spots, rhythm) built from local data only; `profile --check` returns four verdicts (missing / skeleton / invalid / ok). Content is statistical, not semantic",
     "mastery": "BKT posterior probability with a 0.95 gate; concept/design knowledge points need a qualitative pass; hints are not counted as evidence",
     "retrieval": "BM25 keyword search with CJK bigrams",
@@ -133,6 +134,7 @@
     "No semantic search",
     "Profile content is statistical, not semantic",
     "Writes memory only inside a course folder",
+    "forget is a logical delete: the original L1 text stays on this machine and is ignored on read",
     "Artifact bodies are produced by the agent; the plugin provides structure, input and validation only"
   ],
   "third_party_code": [],

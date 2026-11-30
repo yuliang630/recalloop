@@ -89,7 +89,8 @@ Two sources share the file: hook/CLI ingest (`source` absent, full `msg_ids`) an
 | `index.json` | retrieval index (chunks + df + file fingerprints) |
 | `inject-cache.md` | cached injection block (written by `mem.py boot --out` or the hook) |
 | `hook.json` | hook heartbeat: `last_ingest_at`, `turns`; `boot` reads it to decide whether the agent must record manually |
-| `l2-stale.json` | last L2 assessment written by `mem.py verify`: per-fact `fac`/`line`/`ev`/`meta`/`usable`/`reasons`/`missing` plus `conflicts` |
+| `l2-stale.json` | last L2 assessment written by `mem.py verify`: per-fact `fac`/`line`/`ev`/`meta`/`usable`/`reasons`/`missing`, plus `conflicts` and `orphan_quotes` |
+| `l2-quotes.jsonl` | optional excerpt sidecar written by `fact-add --quote`: `{v, fac, ev, quote}`, one line per quoted fact |
 
 ### Artifacts
 | Kind | Default location |
@@ -232,6 +233,7 @@ Fixtures live in `tests/fixtures/`, samples in `tests/samples/`, baseline hashes
 |---|---|---|
 | **0.1.0** (beta) | 2026-11-27 | First public release: three-layer memory, BKT mastery, BM25 retrieval, forgetting-curve review, knowledge-point path, artifact scaffolding (bilingual templates + validator), path-based host-neutral installer, four memory channels (hook / MCP / CLI / files only), bilingual README, MIT licence |
 | **0.2.0** (beta) | 2026-11-28 | L3 profile layer completed: `mem.py profile --build` generates a four-section profile and a recent-activity digest from L1 / L2 / state; `profile --check` validates structure and returns four verdicts; scope resolution unified in `paths.resolve_scope` (`config.json`'s `scope` field retired); a 41-case suite added under `tests/`; profile claims and test inventory aligned across README / TECH / ROADMAP |
+| **0.3.0** (beta) | 2026-11-30 | L2 integrity: facts whose evidence is missing or tombstoned are marked unusable (`verify` writes `state/l2-stale.json`; `fact-list` hides them unless `--all`); optional `--slot` groups facts and reports conflicts without resolving them; optional `--quote` checks a literal excerpt against L1 (`state/l2-quotes.jsonl`); `forget` no longer rewrites L1 — it appends `L1/_tombstones.jsonl`, and `read_l1` / `_ingest` filter tombstoned turns and messages; parser and assessment extracted to `core/scripts/l2fact.py`; 45 new cases (85 total) |
 
 ### What was built that day (internal notes, no version numbers)
 
