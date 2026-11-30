@@ -46,7 +46,9 @@ def count_l1() -> tuple[int, int]:
     files = 0
     records = 0
     for name in os.listdir(d):
-        if name.endswith(".jsonl"):
+        # `_` 前缀是保留名（_tombstones.jsonl）：墓碑不是 L1 记录。
+        # 这条规则必须与 mem.py::l1_files 完全一致，否则同一项目会显示两个数字。
+        if name.endswith(".jsonl") and not name.startswith("_"):
             files += 1
             records += len(read_lines(os.path.join(d, name)))
     return files, records

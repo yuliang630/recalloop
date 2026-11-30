@@ -52,6 +52,7 @@ def _console_probe() -> None:
 
 _console_probe()
 
+import l2fact as _l2
 import paths as _paths
 import profile_spec as _spec
 
@@ -62,6 +63,7 @@ L2_DIR = os.path.join(DATA, "L2")
 L3_DIR = os.path.join(DATA, "L3")
 STATE_DIR = os.path.join(DATA, "state")
 CONFIG = os.path.join(ROOT, "config.json")
+TOMBSTONE_PATH = os.path.join(L1_DIR, "_tombstones.jsonl")   # `_` 前缀是保留名
 
 DEFAULT_CONFIG = {
     "scope_note": "已废弃：scope 由 RECALLOOP_SCOPE 或 --scope 决定，本字段不再参与解析",
@@ -111,12 +113,54 @@ def ensure_tree(scope: str) -> None:
 def l1_files() -> list[str]:
     if not os.path.isdir(L1_DIR):
         return []
-    out = [os.path.join(L1_DIR, n) for n in sorted(os.listdir(L1_DIR)) if n.endswith(".jsonl")]
+    # `_` 前缀是保留名（_tombstones.jsonl）：墓碑不是 L1 记录，任何按文件统计的地方都要排除。
+    # probe.py::count_l1 里必须用同一条规则，否则同一项目会显示两个数字。
+    out = [os.path.join(L1_DIR, n) for n in sorted(os.listdir(L1_DIR))
+           if n.endswith(".jsonl") and not n.startswith("_")]
     return out
+
+
+def load_tombstones() -> dict[str, dict]:
+    """返回 {turn_id: 墓碑记录}；文件不存在返回 {}。坏行只警告，不中断其余行。"""
+    out: dict[str, dict] = {}
+    if not os.path.exists(TOMBSTONE_PATH):
+        return out
+    try:
+        with open(TOMBSTONE_PATH, "r", encoding="utf-8-sig", errors="replace") as f:
+            for lineno, line in enumerate(f, 1):
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except Exception:
+                    print(f"[warn] 墓碑文件第 {lineno} 行不是合法 JSON，已跳过", file=sys.stderr)
+                    continue
+                target = str(rec.get("target") or "")
+                if target:
+                    out[target] = rec
+    except Exception as exc:
+        print(f"[warn] 读取墓碑失败 {TOMBSTONE_PATH}: {exc}", file=sys.stderr)
+    return out
+
+
+def tombstone_msg_ids() -> set[str]:
+    """墓碑覆盖的消息 id：供 _ingest 在重放（--all / 游标丢失）时挡住回填。"""
+    ids: set[str] = set()
+    for rec in load_tombstones().values():
+        for mid in rec.get("msg_ids") or []:
+            ids.add(str(mid))
+    return ids
+
+
+def tombstone_turn_keys() -> set[str]:
+    """墓碑覆盖的 note 去重键：agent-note 记录没有 msg_ids，只能靠 turn_key 挡重录。"""
+    return {str(r.get("turn_key")) for r in load_tombstones().values() if r.get("turn_key")}
 
 
 def read_l1(scope: str | None = None) -> list[dict]:
     rows: list[dict] = []
+    tombs = load_tombstones()   # 先读墓碑再过滤：墓碑是全局的，按 turn_id 定位
     for path in l1_files():
         try:
             with open(path, "r", encoding="utf-8-sig") as f:
@@ -128,6 +172,8 @@ def read_l1(scope: str | None = None) -> list[dict]:
                         rec = json.loads(line)
                     except Exception:
                         continue
+                    if rec.get("turn_id") in tombs:
+                        continue   # 被墓碑覆盖，不再对外可见
                     if scope and rec.get("scope") != scope:
                         continue
                     rows.append(rec)
@@ -195,10 +241,12 @@ def cmd_stats(args) -> int:
     print(f"覆盖天数: {len(per_day)}")
     for day in sorted(per_day)[-10:]:
         print(f"  {day}  {per_day[day]} 条")
-    l2_path = os.path.join(L2_DIR, f"{scope}.md")
-    if os.path.exists(l2_path):
-        facts = count_facts(scope)
-        print(f"L2 事实数: {facts}")
+    path = l2_path(scope)
+    if os.path.exists(path):
+        res = assess_l2(scope)
+        print(f"L2 事实数: {res['total']}（可用 {res['usable']}，不可用 {res['broken']}）")
+        if res["conflicts"]:
+            print(f"  slot 冲突 {len(res['conflicts'])} 组（跑 verify 看详情）")
     else:
         print("L2 事实数: 0（尚未固化）")
     return 0
@@ -258,7 +306,8 @@ def cmd_digest(args) -> int:
     return 0
 
 
-FACT_RE = re.compile(r"^- (\d{4}-\d{2}-\d{2}) · (.+?) <!--\s*ev:\s*([^>]*)-->$")
+# 解析规则只在 l2fact 里维护一份；这里保留同名引用，count_facts 等旧调用点不用改。
+FACT_RE = _l2.FACT_RE
 
 
 def l2_path(scope: str) -> str:
@@ -275,6 +324,52 @@ def count_facts(scope: str) -> int:
             if FACT_RE.match(line.rstrip("\n")):
                 n += 1
     return n
+
+
+def l2_facts(scope: str) -> list[dict]:
+    """读当前 scope 的 L2，返回带行号与原始行的事实行（跳过表头/正文）。"""
+    path = l2_path(scope)
+    if not os.path.exists(path):
+        return []
+    items: list[dict] = []
+    with open(path, "r", encoding="utf-8") as f:
+        for lineno, line in enumerate(f, 1):
+            fact = _l2.parse_fact(line)
+            if fact:
+                fact["line"] = lineno
+                fact["raw"] = line.rstrip("\n")
+                items.append(fact)
+    return items
+
+
+def assess_l2(scope: str) -> dict:
+    """L2 的可用性与冲突：只读，不落盘。known 就是"当前还能读到的 L1"。"""
+    known = {r.get("turn_id") for r in read_l1(scope)}
+    return _l2.assess(l2_facts(scope), known, load_tombstones().keys())
+
+
+def _stale_payload(scope: str, res: dict) -> dict:
+    return {
+        "v": 1,
+        "scope": scope,
+        "generated_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+        "total": res["total"],
+        "usable": res["usable"],
+        "broken": res["broken"],
+        "items": [
+            {k: it.get(k) for k in ("fac", "line", "day", "text", "ev", "meta",
+                                    "usable", "reasons", "missing")}
+            for it in res["items"]
+        ],
+        "conflicts": res["conflicts"],
+    }
+
+
+def write_stale(scope: str, res: dict) -> str:
+    """把最近一次评估落到 state/l2-stale.json（外部消费方读这个文件）。"""
+    path = os.path.join(STATE_DIR, "l2-stale.json")
+    _atomic_write(path, json.dumps(_stale_payload(scope, res), ensure_ascii=False, indent=2) + "\n")
+    return path
 
 
 def cmd_fact_add(args) -> int:
@@ -305,41 +400,75 @@ def cmd_fact_list(args) -> int:
     scope = scope_of(args)
     path = l2_path(scope)
     if not os.path.exists(path):
-        print("（L2 为空）")
+        print("[]" if getattr(args, "json", False) else "（L2 为空）")
         return 0
-    with open(path, "r", encoding="utf-8") as f:
-        for line in f:
-            if FACT_RE.match(line.rstrip("\n")):
-                print(line.rstrip("\n"))
+    res = assess_l2(scope)
+    if getattr(args, "json", False):
+        print(json.dumps(res["items"], ensure_ascii=False, indent=2))
+        return 0
+
+    show_all = bool(getattr(args, "all", False))
+    shown = 0
+    for it in res["items"]:
+        if not (it["usable"] or show_all):
+            continue
+        line = it["raw"]
+        if not it["usable"]:
+            line += f"  [stale: {','.join(it['reasons'])}]"
+        slot = (it.get("meta") or {}).get("slot")
+        if show_all and slot:
+            line += f"  [slot: {slot}]"
+        print(line)
+        shown += 1
+
+    if not shown:
+        print("（无可用事实）")
+    hidden = res["total"] - res["usable"]
+    if hidden and not show_all:
+        print(f"（{hidden} 条因证据失效未显示，用 --all 查看）")
+    if res["conflicts"]:
+        print(f"（slot 冲突 {len(res['conflicts'])} 组，跑 verify 查看）")
     return 0
 
 
 def cmd_verify(args) -> int:
-    """断链校验：每条 L2 事实的证据都必须能在 L1 找到。"""
+    """断链校验：每条 L2 事实的证据都必须能在 L1 找到；失效事实标记不可用。"""
     scope = scope_of(args)
     path = l2_path(scope)
-    if not os.path.exists(path):
+    as_json = bool(getattr(args, "json", False))
+    stream = sys.stderr if as_json else sys.stdout   # --json 时 stdout 必须是纯 JSON
+
+    if os.path.exists(path):
+        res = assess_l2(scope)
+    else:
+        res = {"total": 0, "usable": 0, "broken": 0, "items": [], "conflicts": []}
+    state_path = write_stale(scope, res)
+
+    for it in res["items"]:
+        if it.get("missing"):
+            print(f"[断链] 第 {it['line']} 行 证据缺失: {', '.join(it['missing'])}", file=stream)
+    for c in res["conflicts"]:
+        line = f"[冲突] slot={c['slot']}：{', '.join(c['facs'])}（{len(c['facs'])} 条并存，需人工裁决）"
+        if c.get("excluded_stale"):
+            line += f"；另有 {len(c['excluded_stale'])} 条 stale 未参与判定"
+        print(line, file=stream)
+
+    if as_json:
+        print(json.dumps(_stale_payload(scope, res), ensure_ascii=False, indent=2))
+    elif not os.path.exists(path):
         print("（L2 为空，无需校验）")
-        return 0
-    known = {r.get("turn_id") for r in read_l1(scope)}
-    total = broken = 0
-    with open(path, "r", encoding="utf-8") as f:
-        for lineno, line in enumerate(f, 1):
-            m = FACT_RE.match(line.rstrip("\n"))
-            if not m:
-                continue
-            total += 1
-            evs = [e.strip() for e in m.group(3).split(",") if e.strip()]
-            missing = [e for e in evs if e not in known]
-            if missing:
-                broken += 1
-                print(f"[断链] 第 {lineno} 行 证据缺失: {', '.join(missing)}")
-    print(f"校验完成：{total} 条事实，断链 {broken} 条")
-    return 1 if broken else 0
+    else:
+        print(f"校验完成：{res['total']} 条事实，断链 {res['broken']} 条，可用 {res['usable']} 条", file=stream)
+        print(f"（结果已写入 {os.path.relpath(state_path, ROOT)}）", file=stream)
+
+    code = 1 if res["broken"] else 0
+    if getattr(args, "conflicts_as_error", False) and res["conflicts"]:
+        code = 1
+    return code
 
 
 def cmd_forget(args) -> int:
-    """按会话或轮次删除 L1 记录（先归档，再删除，不静默丢数据）。"""
+    """按会话或轮次隐藏 L1 记录：写墓碑 + 归档，原文件一个字节都不动。"""
     if not args.sid and not args.turn:
         print("[error] 必须指定 --sid 或 --turn", file=sys.stderr)
         return 2
@@ -347,49 +476,70 @@ def cmd_forget(args) -> int:
     removed: list[dict] = []
     touched = 0
     for path in l1_files():
+        hit_here = False
         with open(path, "r", encoding="utf-8") as f:
-            lines = f.readlines()
-        keep: list[str] = []
-        changed = False
-        for line in lines:
-            text = line.strip()
-            if not text:
-                keep.append(line)
-                continue
-            try:
-                rec = json.loads(text)
-            except Exception:
-                keep.append(line)
-                continue
-            hit = (args.sid and rec.get("sid") == args.sid) or (
-                args.turn and rec.get("turn_id") == args.turn
-            )
-            if hit:
-                removed.append(rec)
-                changed = True
-            else:
-                keep.append(line)
-        if changed:
+            for line in f:
+                text = line.strip()
+                if not text:
+                    continue
+                try:
+                    rec = json.loads(text)
+                except Exception:
+                    continue
+                hit = (args.sid and rec.get("sid") == args.sid) or (
+                    args.turn and rec.get("turn_id") == args.turn
+                )
+                if hit:
+                    removed.append(rec)
+                    hit_here = True
+        if hit_here:
             touched += 1
-            if not args.dry_run:
-                tmp = path + ".tmp"
-                with open(tmp, "w", encoding="utf-8") as f:
-                    f.writelines(keep)
-                os.replace(tmp, path)
     if not removed:
         print("未匹配到任何记录")
         return 0
+
     if args.dry_run:
-        print(f"[dry-run] 将删除 {len(removed)} 条，涉及 {touched} 个文件")
-    else:
-        ensure_tree(scope)
-        stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-        arc = os.path.join(STATE_DIR, f"forget-archive-{stamp}.jsonl")
-        with open(arc, "w", encoding="utf-8") as f:
-            for r in removed:
-                f.write(json.dumps(r, ensure_ascii=False) + "\n")
-        print(f"已删除 {len(removed)} 条，涉及 {touched} 个文件")
-        print(f"已归档到 {arc}")
+        print(f"[dry-run] 将标记删除 {len(removed)} 条，涉及 {touched} 个文件")
+        for r in removed[:10]:
+            print(f"  {r.get('turn_id')}  {(r.get('excerpt') or '')[:40]}")
+        return 0
+
+    ensure_tree(scope)
+    known = load_tombstones()
+    fresh = [r for r in removed if str(r.get("turn_id")) not in known]
+    for r in removed:
+        tid = str(r.get("turn_id"))
+        if tid in known:
+            print(f"[skip] 已有墓碑：{tid}")
+
+    # 归档名带毫秒：同一秒内连删两次不互相覆盖
+    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S-%f")[:-3]
+    arc = os.path.join(STATE_DIR, f"forget-archive-{stamp}.jsonl")
+    with open(arc, "w", encoding="utf-8") as f:
+        for r in removed:
+            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+
+    now = dt.datetime.now().astimezone().isoformat(timespec="seconds")
+    if fresh:
+        with open(TOMBSTONE_PATH, "a", encoding="utf-8", newline="\n") as f:
+            for r in fresh:
+                stone = {
+                    "v": 1,
+                    "type": "tombstone",
+                    "target": str(r.get("turn_id")),
+                    "scope": r.get("scope"),
+                    "sid": r.get("sid"),
+                    "msg_ids": [str(m) for m in (r.get("msg_ids") or [])],
+                    "reason": "user-forget",
+                    "at": now,
+                }
+                if r.get("turn_key"):
+                    stone["turn_key"] = r["turn_key"]
+                f.write(json.dumps(stone, ensure_ascii=False) + "\n")
+
+    print(f"已标记删除 {len(fresh)} 条（L1 原文保留，读取时忽略），涉及 {touched} 个文件")
+    print(f"已记录墓碑 {len(fresh)} 条：{os.path.relpath(TOMBSTONE_PATH, ROOT)}")
+    print(f"已归档到 {arc}")
     for r in removed[:10]:
         print(f"  {r.get('turn_id')}  {(r.get('excerpt') or '')[:40]}")
     return 0
@@ -850,10 +1000,15 @@ def _ingest(args) -> int:
     else:
         start = max(0, len(items) - 8)
 
+    # 墓碑覆盖的消息 id：--all 补录、游标丢失、换机迁移都会重放旧消息，
+    # 只在 seen 里去重挡不住（seen 存盘时截断到 100 条，墓碑会被挤出去）。
+    tomb_msgs = tombstone_msg_ids()
+
     def slice_from(pos: int):
         return [
             m for m in items[pos:]
             if str(m.get("type", "")) in KEEP_TYPES and m.get("id") and m.get("id") not in seen
+            and str(m.get("id")) not in tomb_msgs
         ]
 
     fresh = slice_from(start)
@@ -999,6 +1154,9 @@ def cmd_note(args) -> int:
                or os.environ.get("STUDYLOOP_SID") or "agent")
     key = _turn_key(sid, text)
     if not args.force:
+        if key in tombstone_turn_keys():
+            print("[skip] 该条已被 forget（墓碑生效），不重录")
+            return 0
         for rec in read_l1(scope):
             if rec.get("turn_key") == key:
                 print(f"[skip] 该轮已记账（{rec.get('turn_id')}），不重复写入")
@@ -1163,6 +1321,13 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "audit":
             sp.add_argument("--days", type=int, default=7)
             sp.add_argument("--json", action="store_true")
+        if name == "fact-list":
+            sp.add_argument("--all", action="store_true", help="包含证据失效的事实")
+            sp.add_argument("--json", action="store_true", help="输出机器可读的事实数组")
+        if name == "verify":
+            sp.add_argument("--json", action="store_true", help="stdout 只输出 JSON（人读行走 stderr）")
+            sp.add_argument("--conflicts-as-error", action="store_true",
+                            help="slot 冲突也计入失败退出码")
         if name == "forget":
             sp.add_argument("--sid", default=None)
             sp.add_argument("--turn", default=None)

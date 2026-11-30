@@ -67,12 +67,14 @@ Two sources share the file: hook/CLI ingest (`source` absent, full `msg_ids`) an
 - `excerpt` is capped at 800 characters — it is an **excerpt, not a summary**
 - only `type ∈ {user, assistant}` are kept; reasoning and tool fragments are dropped
 - timestamps originate from message `time.created` as **millisecond integers** and must be scaled before use
+- `forget` never rewrites the file: it appends one record per turn to `L1/_tombstones.jsonl` (`target`, `scope`, `sid`, `msg_ids`, optional `turn_key`). Files whose name starts with `_` are not L1 records — `l1_files()` and `probe.py::count_l1` both exclude them. `read_l1()` filters tombstoned turns out, and `_ingest` filters their `msg_ids`, so `ingest --all` or a lost `cursors.json` cannot resurrect them
 
 ### L2 · facts (each carries evidence)
 ```
 - 2026-11-27 · fact text <!-- ev: trn_aaa,trn_bbb -->
+- 2026-11-27 · fact text <!-- ev: trn_aaa; slot: controlnet.prompt -->
 ```
-`mem.py verify` checks that every `ev` exists in L1. **L2 facts are not injected** into the turn; query them on demand with `mem.py fact-list` or by retrieval.
+`mem.py verify` checks that every `ev` exists in L1, marks facts whose evidence is missing or tombstoned as unusable, and writes `state/l2-stale.json` (exit 1 when anything is broken). `mem.py fact-list` hides unusable facts by default; `--all` shows them with `[stale: <reason>]`. **L2 facts are not injected** into the turn; query them on demand with `mem.py fact-list` or by retrieval.
 
 ### L3 · profile
 `profile.md` (≤1000 characters) and `recent.md` (≤215 characters, last 7 days). Both are rebuilt by `mem.py profile --build` — after `digest` or on demand — and injected every turn. The whole block has a 1500-character budget: 1000 (profile) + 215 (recent) + 200 (progress) + 85 (template overhead).
@@ -87,6 +89,7 @@ Two sources share the file: hook/CLI ingest (`source` absent, full `msg_ids`) an
 | `index.json` | retrieval index (chunks + df + file fingerprints) |
 | `inject-cache.md` | cached injection block (written by `mem.py boot --out` or the hook) |
 | `hook.json` | hook heartbeat: `last_ingest_at`, `turns`; `boot` reads it to decide whether the agent must record manually |
+| `l2-stale.json` | last L2 assessment written by `mem.py verify`: per-fact `fac`/`line`/`ev`/`meta`/`usable`/`reasons`/`missing` plus `conflicts` |
 
 ### Artifacts
 | Kind | Default location |
