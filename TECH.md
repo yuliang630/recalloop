@@ -1,6 +1,6 @@
 # Recalloop · Technical Reference
 
-> Version 0.2.0 (beta) · 2026-11-28
+> Version 0.4.0 (beta) · 2026-12-01
 > Audience: developers and agents who will maintain or iterate on this pack. Read this to understand **what it is, how it is organized, how it runs, and where to change things**.
 
 ---
@@ -36,7 +36,8 @@ L4 Data        <course>/记忆/data/{L1,L2,L3,state}
 | File | Responsibility | Entry points |
 |---|---|---|
 | `paths.py` | single source of truth for the memory root | `resolve_root()`: `MEMORY_ROOT` > workspace marker > `default_workspace`; `require_root()` exits 2 when none applies (no fallback) |
-| `mem.py` | memory read/write | `ingest`, `inject`, `digest`, `fact-add`, `verify`, `forget` |
+| `mem.py` | memory read/write | `init` / `stats` / `recall` / `digest` / `ingest` / `inject` / `boot` / `note` / `audit` / `profile` / `fact-add` / `fact-list` / `verify` / `fact-rebind` / `fact-remove` / `forget` |
+| `l2fact.py` | L2 fact parsing, identity, availability (pure) | `parse_fact()`, `fact_key()`, `assess()`, `normalize()` |
 | `mastery.py` | mastery grading (pure) | `bkt_state()`, `compute_mastery()`, `gate_threshold()`, `is_mastered()`, `next_action()` |
 | `practice.py` | answer records and status | `record` / `status` / `list` / `qualify` |
 | `srs.py` | forgetting-curve scheduling (pure) | `rating_for()`, `next_interval_days()`, `next_state()`, `update_for()` |
@@ -206,7 +207,7 @@ Ordinary directories are never written to. There is **no fallback root** — the
 
 ## 9. Tests
 
-`python -m unittest discover -s tests -p "test_*.py"` — **41 cases across 10 files**, all green.
+`python -m unittest discover -s tests -p "test_*.py"` — **97 cases across 12 files**, all green.
 
 | Test file | Coverage |
 |---|---|
@@ -220,6 +221,9 @@ Ordinary directories are never written to. There is **no fallback root** — the
 | `tests/profile/mcp/test_mcp.py` | A7 / A8 / A9: MCP profile resource and scope resolution |
 | `tests/adapter/test_adapter.py` | A23: adapter cache paths follow `RECALLOOP_SCOPE` (static check) |
 | `tests/profile/l2/test_docs.py` | A24: L2 facts are not injected; docs match code |
+| `tests/profile/l2/test_stale.py` | L2 parsing/identity/assessment; stale facts hidden by default; `verify --json`; slot conflicts; quote checks and drift |
+| `tests/profile/l2/test_tombstone.py` | `forget` appends tombstones instead of rewriting L1; reads and `ingest --all` honour them; `probe.py` counts unchanged |
+| `tests/profile/l2/test_repair.py` | `fact-rebind` restores usability with an audit trail; `fact-remove` clears broken links; orphan records are reported |
 
 Fixtures live in `tests/fixtures/`, samples in `tests/samples/`, baseline hashes in `tests/HASHES.txt`.
 

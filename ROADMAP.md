@@ -162,7 +162,7 @@ M1 artifacts skeleton ──► M2 input assembly ──► M3 validation ──
 | Idea | Reason |
 |---|---|
 | ~~Keep or drop the parsing layer~~ | Decided: keep it, positioned as a capability-indication layer |
-| Bilingual artifact contract | Templates and the validator's section headings are Chinese literals. A non-Chinese user can still run the whole pipeline, but the skeleton comes out in Chinese. Fix = alias table in `artifacts.py` (`blueprint` → `命题蓝图`, `answer` → `答案`, …) plus English template variants, with tests for both languages. **Not started; waiting for approval.** |
+| Bilingual artifact contract | **Done**: `templates/en/` plus the `ALIASES` table and bilingual answer labels in `artifacts.py`; the validator accepts either language (see `TECH.md` §4). |
 | Embedding-based semantic search | Adds a dependency |
 | Question-bank database | Files are enough |
 | UI | Decided against |
@@ -171,9 +171,11 @@ M1 artifacts skeleton ──► M2 input assembly ──► M3 validation ──
 ## 10. Files not to touch
 
 ```
-mem.py · mastery.py · srs.py · practice.py · review.py
+mastery.py · srs.py · practice.py · review.py
 path.py (read-only) · retrieve.py (called only) · parsers.py (decided: keep) · adapters/
 ```
+
+`mem.py` used to be on this list. It came off in 0.3.0: the L2 integrity work is delivered there, and every change ships with tests. The grading, scheduling and parsing files stay frozen — changing them needs the full suite plus an explicit reason.
 
 ---
 
@@ -205,4 +207,18 @@ That was still a whitelist — three host names in code. The installer now takes
 
 The last pre-release iteration moved automatic memory to runtime decisions, not install-time ones. `mem.py boot` reports which of four channels is active (host hook / MCP / CLI / files only) and what the agent must do at the end of the turn; `mem.py note` gives hook-less hosts a recording path that is honest about provenance (`source: agent-note`, `turn_key` de-duplication); `mem.py audit` reconciles answers against L1 and names days with no record; `install_adapters.py --rules-file` writes the session contract into any host's instruction file as a removable block; `mcp_server.py` exposes the same five capabilities over stdio JSON-RPC with no third-party dependency, and the hook writes `state/hook.json` so boot can tell whether it is actually running.
 
-Tests added along the way (historical plan; the current suite is 41 cases across 10 files — see `TECH.md` §9): parsing registry, end-to-end formats, bilingual artifacts, path guards, installer paths, boot/note, rules block, MCP.
+Tests added along the way (historical plan; the current suite is 97 cases across 12 files — see `TECH.md` §9): parsing registry, end-to-end formats, bilingual artifacts, path guards, installer paths, boot/note, rules block, MCP, L2 staleness/tombstones, slot conflicts, quote checks, evidence repair.
+
+---
+
+## 12. Post-release iterations
+
+Versions after the first public release. Each one is a full test-suite pass; the detailed contracts live in `TECH.md` §4 and §10.
+
+| Version | Date | Change |
+|---|---|---|
+| **0.2.0** | 2026-11-28 | L3 profile layer: `mem.py profile --build` / `--check`, four sections, scope resolution unified in `paths.resolve_scope` |
+| **0.3.0** | 2026-11-30 | L2 integrity: facts with missing or tombstoned evidence are marked unusable and hidden from `fact-list`; `verify` writes `state/l2-stale.json`; `--slot` reports conflicts without resolving them; `--quote` checks a literal excerpt; `forget` appends `L1/_tombstones.jsonl` instead of rewriting L1; parser and assessment extracted to `core/scripts/l2fact.py` |
+| **0.4.0** | 2026-12-01 | Repair path: `fact-rebind --fac --evidence` re-attaches a fact to a new L1 turn; `fact-remove --fac` marks it removed; both are append-only sidecar records (`state/l2-rebind.jsonl`, `state/l2-removed.jsonl`) and never rewrite L2 text |
+
+The full execution record, including the review that caught the tombstone back-fill gap, is in `PATCH-L2-integrity.md`.

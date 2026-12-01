@@ -8,7 +8,7 @@
 
 没有界面，不捆运行时，必需依赖只有 Python 3.11+。
 
-当前版本 **0.2.0**（公开测试版），MIT 许可。
+当前版本 **0.4.0**（公开测试版），MIT 许可。
 
 ---
 
@@ -16,12 +16,13 @@
 
 普通的 AI 对话每轮都是失忆的：你说"上次那个知识点"，它不知道你在说什么；你学完一章，它不知道你过没过。
 
-这个插件把四件事接到对话循环上：
+这个插件把五件事接到对话循环上：
 
 1. **记忆**——每轮自动写进课程目录；`digest` 之后（或显式 `mem.py profile --build`）重建画像，下一轮自动注入，换会话也记得
 2. **判定**——用贝叶斯知识追踪（BKT）算"已掌握概率"，门槛 0.95；概念和设计类必须自己讲清楚才算过；用了提示的那次作答不计入证据
 3. **检索**——回答教材问题前先查原文并标来源，查不到就直说
 4. **推进**——按知识点路径给"下一课"，按遗忘曲线（半衰期）排复习
+5. **可核**——每条 L2 结论都带 L1 证据；证据失效（轮次被删或根本不存在）立即变成不可用，`verify` 报断链，`fact-rebind` 重挂新证据、`fact-remove` 明确放弃
 
 ## 它不做什么
 
@@ -162,7 +163,31 @@ python core\scripts\mem.py audit --days 7
 
 它会指出“有作答但没有对话记录”的日期，并给出补法。
 
-**注入什么、不注入什么**：注入块只包含学习者画像（`profile.md`）、近期动态（`recent.md`）与学习进度。L2 事实**不自动注入**——它是长周期结论库，需要时用 `mem.py fact-list` 或检索取用，避免挤占每轮预算。证据已失效（引用的 L1 轮次被 `forget` 或根本不存在）的事实默认不出现在 `fact-list` 里，用 `--all` 能看到并带 `[stale: …]` 标记。同一语义键用 `--slot` 归组，同键出现不同结论时系统只报告冲突、不替你裁决；`--quote` 可以给一条事实挂一段原文摘录，摘录与 L1 对不上时这条事实会被标为 stale。证据失效之后有两条修复通道：`fact-rebind` 把事实重挂到新的 L1 轮次，`fact-remove` 把它明确移除；两条命令都只追加侧车记录，L2 正文一个字节不改。
+**注入什么、不注入什么**：注入块只包含学习者画像（`profile.md`）、近期动态（`recent.md`）与学习进度。L2 事实**不自动注入**——它是长周期结论库，需要时用 `mem.py fact-list` 或检索取用，避免挤占每轮预算。证据失效、冲突与修复的完整流程见下一节。
+
+### L2 事实：证据、失效与修复
+
+L2 里的每一条都是"值得长期保留的结论"，并且必须带一个或多个 L1 `turn_id` 作为证据。它不进入每轮注入，按需查询：
+
+```powershell
+python core\scripts\mem.py fact-list            # 只列可用事实
+python core\scripts\mem.py fact-list --all      # 连失效/已移除的一起看，行尾带 [stale: …] / [removed] / [fac: …]
+python core\scripts\mem.py verify               # 校验证据链，结果写入 state\l2-stale.json
+```
+
+一条事实的完整生命周期：
+
+| 阶段 | 命令 | 行为 |
+|---|---|---|
+| 固化 | `fact-add --text … --evidence trn_…` | 证据必须存在才写；可选 `--slot <键>` 归组、`--quote "<原文>"` 挂一段摘录 |
+| 校验 | `verify` | 证据缺失、被 `forget`、或摘录漂移 → 标为不可用；有断链时退出码 1 |
+| 冲突 | `verify` / `fact-list` | 同一个 `slot` 出现不同结论时只报告，不自动裁决 |
+| 修复 | `fact-rebind --fac … --evidence …` | 把事实重挂到新的 L1 轮次，旧证据记进 `state\l2-rebind.jsonl` |
+| 放弃 | `fact-remove --fac …` | 标记移除，不再计入断链；L2 正文保留 |
+
+`forget` 掉一轮对话后，引用它的结论会立刻变成不可用、从默认 `fact-list` 里消失。这是"证据失效必须可见"的故意设计，不是丢数据：用 `fact-rebind` 接上新证据，或用 `fact-remove` 明确放弃。
+
+三条修复/附加命令（`fact-rebind`、`fact-remove`、`--quote`）都只追加 `state\` 下的记录，**不改 L2 正文**。`fact-list --all` 会打印 `[fac: …]`，上面两条命令要用它。
 
 ---
 
@@ -299,7 +324,7 @@ recalloop\
 ├─ install.bat
 ├─ config.json            可选本机偏好（不含本机路径）
 ├─ core\
-│   ├─ scripts\           14 个 Python 脚本
+│   ├─ scripts\           17 个 Python 脚本
 │   └─ skills\recalloop\ SKILL.md · references\ · templates\（含 en\ 英文模板）
 └─ adapters\
     ├─ opencode\memory.ts
@@ -339,7 +364,8 @@ recalloop\
 | `mem.py audit --days 7` | 对账：有作答但没有对话记录的日期 |
 | `mem.py inject` | 只打印注入块（boot 的简化版） |
 | `mem.py ingest --file …` | 回填一段对话 |
-| `mem.py digest / fact-add / verify` | 固化与断链检查 |
+| `mem.py digest / fact-add / verify` | 固化与断链检查；`fact-add` 可加 `--slot` 归组、`--quote` 挂原文摘录 |
+| `mem.py fact-list [--all] [--json]` | 查 L2 事实；默认只出可用的，`--all` 带 `[stale: …]` / `[removed]` / `[fac: …]` |
 | `mem.py fact-rebind --fac … --evidence …` | 把一条事实的证据重挂到新的 L1 轮次（旧证据留在 `state/l2-rebind.jsonl`） |
 | `mem.py fact-remove --fac …` | 把一条事实标记为已移除（正文保留，读取与校验都不计它） |
 | `mem.py forget --sid …` | 标记删除某会话记忆（先归档；原文留在本机 L1，读取时忽略，见 `data/L1/_tombstones.jsonl`） |
@@ -354,6 +380,9 @@ recalloop\
 
 **记忆写在哪？**
 只写在课程文件夹里（含 `.study-workspace` 的那个）。普通目录一律不写；命令行在非课程目录会直接报错退出。
+
+**`verify` 一直返回 1，或者事实从 `fact-list` 里消失了？**
+不是坏了。`forget` 删掉一轮对话后，引用它的 L2 结论会立刻变成不可用——这是"证据失效必须可见"的故意设计，不是丢数据。`fact-list --all` 能看到原因（`[stale: …]`），`verify --json` 给出完整判定。用 `fact-rebind --fac … --evidence …` 把事实接到新证据上，或用 `fact-remove --fac …` 明确放弃；两条命令只追加 `state\` 下的记录，不改 L2 正文。
 
 **掌握度一直是 0？**
 还没有作答记录。跑一次 `practice.py record`。
@@ -387,7 +416,7 @@ A learning plugin for AI agents. It runs inside the chat: **remember** (memory),
 
 No UI. No bundled runtime. The only requirement is Python 3.11+.
 
-Version **0.2.0** (public beta), MIT licence.
+Version **0.4.0** (public beta), MIT licence.
 
 ---
 
@@ -395,12 +424,13 @@ Version **0.2.0** (public beta), MIT licence.
 
 An ordinary AI conversation forgets everything between turns. Say "that topic from last time" and it has no idea what you mean. Finish a chapter and it cannot tell whether you actually learned it.
 
-This plugin wires four things into the conversation loop:
+This plugin wires five things into the conversation loop:
 
 1. **Memory** — every turn is written to the course folder automatically; the learner profile is rebuilt by `mem.py profile --build` (after `digest` or on demand) and injected into the next turn. It survives across sessions.
 2. **Mastery** — Bayesian Knowledge Tracing estimates "probability of mastery", with a 0.95 gate. Concept and design knowledge points require a qualitative pass. Answers produced with hints do not count as evidence.
 3. **Retrieval** — before answering a question about the materials, the agent searches the source and cites it. If nothing matches, it says so.
 4. **Progression** — the knowledge-point path answers "what is next", and a forgetting-curve scheduler decides when to review.
+5. **Verifiability** — every L2 conclusion carries L1 evidence. When the evidence disappears (a turn was forgotten or never existed), the fact stops being usable, `verify` reports the broken link, and `fact-rebind` / `fact-remove` provide the repair path.
 
 ## What it does not do
 
@@ -541,6 +571,32 @@ python core\scripts\mem.py audit --days 7
 
 It names the days with answers but no dialogue record, and says how to fill the gap.
 
+**What goes into the block, and what does not**: only the learner profile (`profile.md`), recent activity (`recent.md`) and study progress. L2 facts are **not injected** — it is a long-horizon conclusion store, queried on demand with `mem.py fact-list` or retrieval. The full lifecycle of evidence, staleness and repair is in the next section.
+
+### L2 facts: evidence, staleness, repair
+
+Every L2 fact is a conclusion worth keeping long term, and it must carry one or more L1 `turn_id`s as evidence. Facts are never injected into the turn:
+
+```powershell
+python core\scripts\mem.py fact-list            # usable facts only
+python core\scripts\mem.py fact-list --all      # also shows [stale: …] / [removed] / [fac: …]
+python core\scripts\mem.py verify               # checks the evidence chain, writes state\l2-stale.json
+```
+
+The lifecycle of a fact:
+
+| Stage | Command | Behaviour |
+|---|---|---|
+| Consolidate | `fact-add --text … --evidence trn_…` | refuses to write unless the evidence exists; optional `--slot <key>` grouping and `--quote "<exact excerpt>"` |
+| Check | `verify` | missing evidence, a forgotten turn, or a drifted excerpt makes the fact unusable; exit 1 when anything is broken |
+| Conflict | `verify` / `fact-list` | two facts under the same `slot` are reported, never auto-resolved |
+| Repair | `fact-rebind --fac … --evidence …` | attaches the fact to a new L1 turn; the old evidence stays in `state\l2-rebind.jsonl` |
+| Drop | `fact-remove --fac …` | marks the fact removed; it stops counting toward broken links, the text stays on disk |
+
+After `forget` deletes a turn, every fact citing it becomes unusable and disappears from the default `fact-list` output. That is deliberate — evidence failure must be visible — and no data is lost: re-attach it with `fact-rebind`, or drop it with `fact-remove`.
+
+All three sidecar writers (`fact-rebind`, `fact-remove`, `--quote`) only append records under `state\`; **the L2 markdown is never rewritten**. `fact-list --all` prints `[fac: …]`, which is the id the repair commands expect.
+
 ---
 
 ## Start a course
@@ -676,7 +732,7 @@ recalloop\
 ├─ install.bat
 ├─ config.json            optional local preferences (no machine paths)
 ├─ core\
-│   ├─ scripts\           14 Python scripts
+│   ├─ scripts\           17 Python scripts
 │   └─ skills\recalloop\ SKILL.md · references\ · templates\ (with en\)
 └─ adapters\
     ├─ opencode\memory.ts
@@ -716,7 +772,8 @@ recalloop\
 | `mem.py audit --days 7` | reconcile: days with answers but no dialogue record |
 | `mem.py inject` | print the injection block only (boot is the full version) |
 | `mem.py ingest --file …` | backfill a conversation |
-| `mem.py digest / fact-add / verify` | consolidation and broken-link checks |
+| `mem.py digest / fact-add / verify` | consolidation and broken-link checks; `fact-add` accepts `--slot` grouping and `--quote` |
+| `mem.py fact-list [--all] [--json]` | query L2 facts; usable ones by default, `--all` adds `[stale: …]` / `[removed]` / `[fac: …]` |
 | `mem.py fact-rebind --fac … --evidence …` | re-attach a fact to a new L1 turn (the old evidence stays in `state/l2-rebind.jsonl`) |
 | `mem.py fact-remove --fac …` | mark a fact removed (text kept, ignored by reads and checks) |
 | `mem.py forget --sid …` | mark a session's memory as deleted (archives first; the original stays on this machine and is ignored on read) |
@@ -731,6 +788,9 @@ The plugin already sets `windowsHide` when spawning Python. If it still flashes,
 
 **Where is memory written?**
 Only inside a course folder (one containing `.study-workspace`). Ordinary directories are never written to; the CLI exits with an error instead.
+
+**`verify` keeps returning 1, or facts disappeared from `fact-list`?**
+Nothing is broken. After `forget` deletes a turn, every L2 fact citing it becomes unusable immediately — that is deliberate ("evidence failure must be visible"), and no data is lost. `fact-list --all` shows the reason (`[stale: …]`) and `verify --json` gives the full verdict. Re-attach the fact with `fact-rebind --fac … --evidence …`, or drop it with `fact-remove --fac …`; both only append records under `state\` and never rewrite the L2 text.
 
 **Mastery stays at 0?**
 There are no recorded answers yet. Run `practice.py record` once.

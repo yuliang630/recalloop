@@ -76,7 +76,8 @@ Example content:
 | Review schedule | `记录\复习计划.md` | you or a script |
 | Generation brief | `记录\brief-*.md` | `brief.py` |
 | Exports | `产出\` | you |
-| Memory | `记忆\data\` | the plugin, **never by hand** |
+| Memory (L1 / L2 / L3) | `记忆\data\` | the plugin, **never by hand** |
+| L2 evidence state | `记忆\data\state\l2-*.json*` | `mem.py verify` / `fact-add` / `fact-rebind` / `fact-remove` (sidecars, never rewrite L2 text) |
 
 ---
 

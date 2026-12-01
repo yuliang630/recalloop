@@ -2,7 +2,7 @@
 
 > 这是一份**执行规格**，不是设计提案。读完直接动手即可。
 > 文件位置：`<repo>/PATCH-L2-integrity.md`
-> 目标版本：Recalloop 0.2.0（`VERSION.json`）
+> 起始版本：Recalloop 0.2.0；P4/P5 追加修复通道后交付至 0.4.0（`VERSION.json`）
 > 撰写日期：2026-11-30
 
 ---
@@ -646,7 +646,7 @@ python $m verify     # 期望无 quote_drift
 3. 在本文件末尾追加「完成记录」
 4. 若仓库受 git 管理，提交一次，message 形如 `feat(l2): P0 stale assessment`
 
-**不要在四个 P 全做完之前改 `VERSION.json`**。全部完成后把 `version` 升到 `0.3.0`、`released` 改成当天，并在 `TECH.md` 第 4 节补上：
+**不要在四个 P 全做完之前改 `VERSION.json`**。全部完成后把 `version` 升到 `0.3.0`、`released` 改成当天（本文件后来追加了 P4/P5，最终停在 `0.4.0`，见末尾完成记录），并在 `TECH.md` 第 4 节补上：
 
 - L2 注释语法（含 `slot`）
 - `state/l2-stale.json` 与 `state/l2-quotes.jsonl` 的 schema

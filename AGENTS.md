@@ -66,7 +66,7 @@ Copy the whole `recalloop\` directory, then run the three steps above.
 
 ## 4. Hard constraints (violating these destroys data)
 
-1. **Never hand-edit files under `记忆\data\`**; delete through `mem.py forget` (it archives first).
+1. **Never hand-edit files under `记忆\data\`**. Delete L1 through `mem.py forget` (it archives and appends a tombstone). Repair L2 with `mem.py fact-rebind --fac <id> --evidence <turn>` (new evidence) or `mem.py fact-remove --fac <id>` (give up); both write sidecar records and never touch the markdown.
 2. **Never write memory outside a course**: only directories containing `.study-workspace` count. There is no fallback root — the CLI exits 2 with the reason, and `probe.py` reports "not located". Options are explicit: `MEMORY_ROOT`, or `setup_config.py --workspace`.
 3. **Never overwrite the user's existing `AGENTS.md`**: append learning rules, do not replace. The plugin does not create courses or course directories.
 4. **Never change grading rules without running the tests**: `tests/` is the guard against grading drift (`python -m unittest discover -s tests -p "test_*.py"`).
@@ -75,11 +75,12 @@ Copy the whole `recalloop\` directory, then run the three steps above.
 
 ---
 
-## 5. Post-install self-check (all four must pass)
+## 5. Post-install self-check (all five must pass)
 
 ```powershell
 python core\scripts\probe.py                      # environment sane, route clear
 python core\scripts\mem.py stats                  # data readable (0 is fine on a new machine)
+python core\scripts\mem.py verify                 # L2 evidence chain readable (exit 0 on a fresh course)
 python core\scripts\retrieve.py stats             # index present, or a hint to build it
 python core\scripts\practice.py list              # no crash when empty
 ```
@@ -102,12 +103,13 @@ Real-machine verification (with an agent):
 | `THIRD_PARTY_NOTICES.md` | algorithm and third-party attribution |
 | `core\scripts\paths.py` | **the only place that resolves paths** — read this first |
 | `core\scripts\mem.py` | memory read/write; the largest file |
+| `core\scripts\l2fact.py` | L2 fact parsing, identity and availability assessment (pure functions, no side effects) — the single source used by `mem.py` and the tests |
 | `core\scripts\parsers.py` | material parsing: engine registry (probe + reader per engine), per-format chains, generic fallback; **missing engines are skipped, never fatal** |
 | `core\scripts\artifacts.py` | artifact scaffolding, validation, question bank, path linkage; templates in `templates\` (zh) and `templates\en\` (en) |
 | `core\scripts\brief.py` | assembles the input packet for artifact generation |
 | `core\scripts\mcp_server.py` | MCP transport shell (stdio JSON-RPC); exposes boot/note/search/record/due |
 | `adapters\opencode\memory.ts` | the only hook-based adapter (thin shell, about 250 lines) |
-| `<course>\记忆\data\state\` | runtime state (cursors, attempts, reviews, index) |
+| `<course>\记忆\data\state\` | runtime state (cursors, attempts, reviews, index, `l2-stale.json`, `l2-quotes.jsonl`, `l2-rebind.jsonl`, `l2-removed.jsonl`) |
 
 ---
 
@@ -122,3 +124,5 @@ Real-machine verification (with an agent):
 | Mastery never moves | new rows in `attempts.jsonl`; `--hints` greater than 0 is not counted as evidence |
 | Every command exits 2 with "not a course workspace" | you are not inside a course folder. `cd` into the folder containing `.study-workspace`, or set `MEMORY_ROOT` explicitly. This is by design — there is no fallback root |
 | Artifact lands in the wrong place | `artifacts.py layout` for the effective layout; override via `layout` in `.study-workspace` |
+| `verify` stays red after a `forget` | `fact-list --all` to see the stale facts; `fact-rebind --fac … --evidence …` to attach new evidence, or `fact-remove --fac …` to drop them |
+| Facts vanish from `fact-list` | they are stale or removed by design; `--all` shows them with a reason, `--json` adds `effective_ev` and `rebind` fields |

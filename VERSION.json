@@ -5,7 +5,7 @@
   "released": "2026-12-01",
   "stage": "beta",
   "kind": "agent-extension-pack",
-  "summary": "A learning plugin for AI agents: memory, mastery grading, material retrieval, review scheduling, artifact scaffolding.",
+  "summary": "A learning plugin for AI agents: memory, mastery grading, material retrieval, review scheduling, L2 evidence integrity, artifact scaffolding.",
   "platform": [
     "windows"
   ],
@@ -33,6 +33,7 @@
     "core/scripts": [
       "paths.py",
       "mem.py",
+      "l2fact.py",
       "profile_spec.py",
       "mastery.py",
       "practice.py",
@@ -136,6 +137,7 @@
     "Writes memory only inside a course folder",
     "forget is a logical delete: the original L1 text stays on this machine and is ignored on read",
     "fact-rebind / fact-remove are sidecar records; the L2 markdown text is never rewritten",
+    "Retrieval indexes the material folders only; adding 记忆 to sources would bypass the stale-fact filtering",
     "Artifact bodies are produced by the agent; the plugin provides structure, input and validation only"
   ],
   "third_party_code": [],

@@ -168,15 +168,25 @@ It compares answers (`attempts.jsonl`) against L1 and names the days with no rec
 
 ### L2 facts
 
-- Only conclusions worth keeping long term (not process) go into L2, and each must carry evidence:
+Only conclusions worth keeping long term (not process) go into L2, and each must carry L1 evidence.
 
 ```bash
 python <PACK>\core\scripts\mem.py digest --hours 24
-python <PACK>\core\scripts\mem.py fact-add --text "<conclusion>" --evidence trn_xxx
-python <PACK>\core\scripts\mem.py verify
+python <PACK>\core\scripts\mem.py fact-add --text "<conclusion>" --evidence trn_xxx [--slot <key>] [--quote "<literal excerpt>"]
+python <PACK>\core\scripts\mem.py fact-list            # usable facts only
+python <PACK>\core\scripts\mem.py fact-list --all      # adds [stale: …], [removed], [fac: …]
+python <PACK>\core\scripts\mem.py verify               # writes state/l2-stale.json; exit 1 on broken evidence
 ```
 
 Consolidation criteria: **long-lived + backed by L1 evidence + not private + not procedural**. If any one is missing, do not write it.
+
+Rules for using facts:
+
+- A fact hidden by the default `fact-list` is **not** available as a conclusion. Never quote it from `--all` output as if it were valid.
+- `[stale: tombstoned | evidence_missing | quote_drift]` means the evidence no longer supports the fact. Tell the learner; never silently drop it or pass it off as current.
+- Two facts under the same `slot` with different text are a **conflict**. Report both sides and let the learner decide; do not pick one yourself.
+- If the learner confirms the conclusion still holds but its evidence was deleted, re-attach it: `fact-rebind --fac <id> --evidence <new_trn>`. If the conclusion is obsolete, use `fact-remove --fac <id>`. **Never hand-edit `记忆\data\`.**
+- `--quote` must be a literal fragment of that turn's excerpt; the command refuses anything else, so do not paraphrase when quoting.
 
 ---
 

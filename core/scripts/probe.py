@@ -129,8 +129,9 @@ def main() -> int:
         },
         "skills_dirs": skills_dirs,
         "commands_available": [
-            "init", "stats", "recall", "digest", "fact-add", "fact-list",
-            "verify", "forget", "inject", "ingest",
+            "init", "stats", "recall", "digest", "ingest", "inject", "boot", "note",
+            "audit", "profile", "fact-add", "fact-list", "verify", "fact-rebind",
+            "fact-remove", "forget",
         ],
     }
     route, why = verdict_of(skills_dirs)
