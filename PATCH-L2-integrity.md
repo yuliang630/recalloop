@@ -764,7 +764,7 @@ python $m audit --days 7
 
 1. **墓碑无完整性保护**：能写文件就能隐藏事实。个人单机工具先接受，写进 README 的已知限制。
 2. **墓碑只增不减**：`_tombstones.jsonl` 每条一行，长期使用会读放大。墓碑不是证据链，后续版本可以按 `target` 去重后原子重写（用 `_atomic_write`），不必保留历史。
-3. **forget 会连带作废引用它的所有 L2 结论，且没有修复通道**：一次 forget 让知识库静默缩水。后续版本加 `mem.py fact-rebind --fac <id> --evidence <new_turn>`（或人工确认后 `fact-keep`），否则用户第一次踩到会以为数据丢了。
+3. ~~forget 会连带作废引用它的所有 L2 结论，且没有修复通道~~ —— **0.4.0 已解决**：`fact-rebind` 重挂证据、`fact-remove` 明确移除，两者都只追加侧车记录，不改 L2 正文。`fact-keep`（证据缺失但人工确认结论仍成立）没有做，`fact-remove` 覆盖了同类需求，暂不单列。
 4. **检索侧不受本补丁保护**：默认素材目录（`教材/资料/笔记`）不含 `记忆/`，但如果用户把 `记忆` 写进 `.study-workspace` 的 `sources`，stale 事实仍可能通过 `retrieve.py` 进入上下文。P0 不管这一层，需要在文档里写明前提。
 
 ## 完成记录
@@ -879,6 +879,46 @@ $ 手工改正文一个字                        → verify: [warn] 1 条 quote
 - `README.md`：L2 段补 `--slot` / `--quote` 语义；中英文 `forget` 说明已在 P2 改完
 - 全量测试：85 tests, OK
 
+### P4 完成 — 2026-12-01
+
+`fact-rebind`：把一条事实的证据重挂到新的 L1 轮次，解决"forget 之后结论永久下架、`verify` 永久为红"的死局。
+
+设计取舍：不改 L2 正文，走侧车 `state/l2-rebind.jsonl`（`{v, fac, old_ev, new_ev, reason, at}`），后写覆盖先写。理由有三：md 的"一行一句"可读性不能破坏；改 md 要重写文件，和 L1 的追加原则形成不一致；侧车天然留下"谁在什么时候把证据从哪换到哪"的审计链。
+
+改动文件：
+
+- `core/scripts/l2fact.py`：`assess` 增加 `rebinds` 入参；重挂后以 `new_ev` 作为有效证据判定，输出 `rebound_from`/`rebound_to`/`effective_ev`；`orphan_rebinds` 检出侧车与正文漂移
+- `core/scripts/mem.py`：`_load_fac_sidecar`、`l2_rebinds`、`_append_sidecar`、`cmd_fact_rebind`、`assess_l2` 传参、`cmd_verify` 输出 `[rebind]` 行、`_stale_payload` 增字段、`build_parser`
+- `tests/profile/l2/test_repair.py`（新建）
+
+验收要点：
+
+```
+$ fact-rebind --fac FAC-7314b2af2528 --evidence trn_… --reason 旧轮次已删除
+已重挂证据：FAC-…  trn_旧 → trn_新
+$ verify        → [rebind] FAC-…：trn_旧 → trn_新 / 断链 0 / exit=0
+$ fact-list     → 事实重新可见，行尾带 [rebind: trn_旧 → trn_新]
+$ stats         → 可用 1
+```
+
+边界：`--quote` 可选，给了就顺带把摘录改挂到新证据并重新校验；没给但旧 quote 还挂在旧证据上时，`verify` 报 `[warn] … 条 quote 挂在旧证据上`，不静默。
+
+### P5 完成 — 2026-12-01
+
+`fact-remove`：明确移除一条事实，让 `verify` 能恢复绿色，而不是被一条不再成立的结论永久拖红。
+
+- 侧车 `state/l2-removed.jsonl`（`{v, fac, reason, at}`），重复移除 `[skip]`，L2 正文保留
+- `assess` 把移除的事实排除出 `broken` 与冲突判定，`reasons=["removed"]`，`fact-list` 默认不显示、`--all` 标 `[removed]`
+- `stats` 只在有移除时追加 `，已移除 N`，不改变无移除时的输出（既有断言不动）
+- 未知 fac 返回 2 且不写侧车
+
+### 发布 — 2026-12-01
+
+- `VERSION.json`：`0.4.0` / `released: 2026-12-01`；`capabilities.l2_integrity` 与 `limits` 补两条修复命令
+- `TECH.md`：L2 数据契约补修复语义；state 表补 `l2-rebind.jsonl`、`l2-removed.jsonl`；版本历史补 0.4.0
+- `README.md`：命令表中英文各补两行；L2 段补修复通道说明
+- 全量测试：97 tests, OK
+
 ### 未完成
 
-无。四个 P 全部落地。附录 B 的 4 条（墓碑完整性、墓碑增长、`fact-rebind`、检索侧前提）属于后续版本，不在 0.3.0 范围。
+无。四个 P 加 P4/P5 全部落地。附录 B 余下 3 条（墓碑完整性、墓碑增长、检索侧前提）属于后续版本，不在 0.4.0 范围。

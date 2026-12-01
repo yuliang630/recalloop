@@ -162,7 +162,7 @@ python core\scripts\mem.py audit --days 7
 
 它会指出“有作答但没有对话记录”的日期，并给出补法。
 
-**注入什么、不注入什么**：注入块只包含学习者画像（`profile.md`）、近期动态（`recent.md`）与学习进度。L2 事实**不自动注入**——它是长周期结论库，需要时用 `mem.py fact-list` 或检索取用，避免挤占每轮预算。证据已失效（引用的 L1 轮次被 `forget` 或根本不存在）的事实默认不出现在 `fact-list` 里，用 `--all` 能看到并带 `[stale: …]` 标记。同一语义键用 `--slot` 归组，同键出现不同结论时系统只报告冲突、不替你裁决；`--quote` 可以给一条事实挂一段原文摘录，摘录与 L1 对不上时这条事实会被标为 stale。
+**注入什么、不注入什么**：注入块只包含学习者画像（`profile.md`）、近期动态（`recent.md`）与学习进度。L2 事实**不自动注入**——它是长周期结论库，需要时用 `mem.py fact-list` 或检索取用，避免挤占每轮预算。证据已失效（引用的 L1 轮次被 `forget` 或根本不存在）的事实默认不出现在 `fact-list` 里，用 `--all` 能看到并带 `[stale: …]` 标记。同一语义键用 `--slot` 归组，同键出现不同结论时系统只报告冲突、不替你裁决；`--quote` 可以给一条事实挂一段原文摘录，摘录与 L1 对不上时这条事实会被标为 stale。证据失效之后有两条修复通道：`fact-rebind` 把事实重挂到新的 L1 轮次，`fact-remove` 把它明确移除；两条命令都只追加侧车记录，L2 正文一个字节不改。
 
 ---
 
@@ -340,6 +340,8 @@ recalloop\
 | `mem.py inject` | 只打印注入块（boot 的简化版） |
 | `mem.py ingest --file …` | 回填一段对话 |
 | `mem.py digest / fact-add / verify` | 固化与断链检查 |
+| `mem.py fact-rebind --fac … --evidence …` | 把一条事实的证据重挂到新的 L1 轮次（旧证据留在 `state/l2-rebind.jsonl`） |
+| `mem.py fact-remove --fac …` | 把一条事实标记为已移除（正文保留，读取与校验都不计它） |
 | `mem.py forget --sid …` | 标记删除某会话记忆（先归档；原文留在本机 L1，读取时忽略，见 `data/L1/_tombstones.jsonl`） |
 | `mcp_server.py` | MCP 服务端（stdio JSON-RPC），把 boot/note/search/record/due 暴露成工具 |
 
@@ -715,6 +717,8 @@ recalloop\
 | `mem.py inject` | print the injection block only (boot is the full version) |
 | `mem.py ingest --file …` | backfill a conversation |
 | `mem.py digest / fact-add / verify` | consolidation and broken-link checks |
+| `mem.py fact-rebind --fac … --evidence …` | re-attach a fact to a new L1 turn (the old evidence stays in `state/l2-rebind.jsonl`) |
+| `mem.py fact-remove --fac …` | mark a fact removed (text kept, ignored by reads and checks) |
 | `mem.py forget --sid …` | mark a session's memory as deleted (archives first; the original stays on this machine and is ignored on read) |
 | `mcp_server.py` | MCP server (stdio JSON-RPC) exposing boot/note/search/record/due as tools |
 

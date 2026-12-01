@@ -65,37 +65,62 @@ def normalize(text: str) -> str:
     return " ".join(str(text or "").split())
 
 
-def assess(items: list[dict], known, tombstoned=(), quotes=None, excerpts=None) -> dict:
+def assess(items: list[dict], known, tombstoned=(), quotes=None, excerpts=None,
+           rebinds=None, removed=None) -> dict:
     """就地标注可用性并计算冲突；只读，不落盘。
 
     items 是 parse_fact 的结果外加 line（和 raw）。known 是当前还能读到的
     L1 turn_id 集合；tombstoned 是被墓碑覆盖的 turn_id 集合。
     quotes 是 {fac: quote 记录}（P3 侧车），excerpts 是 {turn_id: excerpt}。
+    rebinds 是 {fac: rebind 记录}（重挂证据，后写覆盖先写）；
+    removed 是被 fact-remove 移除的 fac 集合。
     """
     known = set(known or ())
     tombs = set(tombstoned or ())
     quotes = quotes or {}
     excerpts = excerpts or {}
+    rebinds = rebinds or {}
+    removed = set(removed or ())
     for it in items:
         reasons: list[str] = []
-        evs = it.get("ev") or []
-        if not evs:
+        it["removed"] = it["fac"] in removed
+        it.pop("rebound_to", None)
+        it.pop("rebound_from", None)
+        it.pop("quote_stale", None)
+
+        rb = rebinds.get(it["fac"]) or {}
+        eff = list(it.get("ev") or [])
+        if rb.get("new_ev"):
+            it["rebound_from"] = [str(e) for e in (rb.get("old_ev") or eff)]
+            it["rebound_to"] = str(rb["new_ev"])
+            eff = [it["rebound_to"]]
+        it["effective_ev"] = list(eff)
+
+        if it["removed"]:
+            it["missing"] = []
+            reasons.append("removed")
+        elif not eff:
             # 手工编辑删空证据：不可用，但不抛异常
             it["missing"] = []
             reasons.append("evidence_missing")
         else:
-            missing = [e for e in evs if e not in known]
+            missing = [e for e in eff if e not in known]
             it["missing"] = missing
             if missing:
                 if all(e in tombs for e in missing):
                     reasons.append("tombstoned")
                 else:
                     reasons.append("evidence_missing")
+
         if not reasons:
             rec = quotes.get(it["fac"])
             if rec:
-                ev = str(rec.get("ev") or (it["ev"][0] if it["ev"] else ""))
-                if normalize(rec.get("quote")) not in normalize(excerpts.get(ev, "")):
+                qev = str(rec.get("ev") or (eff[0] if eff else ""))
+                if qev not in eff:
+                    # rebind 换了证据，旧 quote 挂在不存在的证据上：
+                    # 不判 drift，单独标出来让 verify 提示重挂
+                    it["quote_stale"] = True
+                elif normalize(rec.get("quote")) not in normalize(excerpts.get(qev, "")):
                     reasons.append("quote_drift")
         it["usable"] = not reasons
         it["reasons"] = reasons
@@ -120,13 +145,18 @@ def assess(items: list[dict], known, tombstoned=(), quotes=None, excerpts=None) 
                 "excluded_stale": [r["fac"] for r in rows if not r["usable"]],
             })
 
-    broken = sum(1 for it in items if not it["usable"])
+    removed_n = sum(1 for it in items if it["removed"])
+    broken = sum(1 for it in items if not it["usable"] and not it["removed"])
     facs = {it["fac"] for it in items}
     return {
         "total": len(items),
-        "usable": len(items) - broken,
+        "usable": len(items) - broken - removed_n,
         "broken": broken,
+        "removed": removed_n,
         "items": items,
         "conflicts": conflicts,
         "orphan_quotes": sorted(f for f in quotes if f not in facs),
+        "orphan_rebinds": sorted(f for f in rebinds if f not in facs),
+        "stale_quotes": sorted(it["fac"] for it in items if it.get("quote_stale")),
+        "rebinds": sorted(it["fac"] for it in items if it.get("rebound_to")),
     }

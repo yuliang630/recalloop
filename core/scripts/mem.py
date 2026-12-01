@@ -244,7 +244,10 @@ def cmd_stats(args) -> int:
     path = l2_path(scope)
     if os.path.exists(path):
         res = assess_l2(scope)
-        print(f"L2 事实数: {res['total']}（可用 {res['usable']}，不可用 {res['broken']}）")
+        line = f"L2 事实数: {res['total']}（可用 {res['usable']}，不可用 {res['broken']}"
+        if res["removed"]:
+            line += f"，已移除 {res['removed']}"
+        print(line + "）")
         if res["conflicts"]:
             print(f"  slot 冲突 {len(res['conflicts'])} 组（跑 verify 看详情）")
     else:
@@ -350,12 +353,12 @@ def assess_l2(scope: str) -> dict:
     excerpts = {r.get("turn_id"): (r.get("excerpt") or r.get("summary") or "")
                 for r in rows}
     return _l2.assess(l2_facts(scope), known, load_tombstones().keys(),
-                      l2_quotes(), excerpts)
+                      l2_quotes(), excerpts, l2_rebinds(), set(l2_removed()))
 
 
-def l2_quotes() -> dict[str, dict]:
-    """读 quote 侧车：{fac: 记录}。文件不存在返回 {}；坏行只警告。"""
-    path = os.path.join(STATE_DIR, "l2-quotes.jsonl")
+def _load_fac_sidecar(name: str, label: str) -> dict[str, dict]:
+    """读一个按 fac 索引的 state 侧车；后写覆盖先写，坏行只警告。"""
+    path = os.path.join(STATE_DIR, name)
     out: dict[str, dict] = {}
     if not os.path.exists(path):
         return out
@@ -368,24 +371,43 @@ def l2_quotes() -> dict[str, dict]:
                 try:
                     rec = json.loads(line)
                 except Exception:
-                    print(f"[warn] quote 侧车第 {lineno} 行不是合法 JSON，已跳过", file=sys.stderr)
+                    print(f"[warn] {label} 侧车第 {lineno} 行不是合法 JSON，已跳过", file=sys.stderr)
                     continue
                 fac = str(rec.get("fac") or "")
                 if fac:
                     out[fac] = rec
     except Exception as exc:
-        print(f"[warn] 读取 quote 侧车失败 {path}: {exc}", file=sys.stderr)
+        print(f"[warn] 读取 {label} 侧车失败 {path}: {exc}", file=sys.stderr)
     return out
+
+
+def l2_quotes() -> dict[str, dict]:
+    """{fac: quote 记录}"""
+    return _load_fac_sidecar("l2-quotes.jsonl", "quote")
+
+
+def l2_rebinds() -> dict[str, dict]:
+    """{fac: 最近一条重挂证据记录}"""
+    return _load_fac_sidecar("l2-rebind.jsonl", "rebind")
+
+
+def l2_removed() -> dict[str, dict]:
+    """{fac: 移除记录}"""
+    return _load_fac_sidecar("l2-removed.jsonl", "remove")
+
+
+def _append_sidecar(name: str, rec: dict) -> str:
+    os.makedirs(STATE_DIR, exist_ok=True)
+    path = os.path.join(STATE_DIR, name)
+    with open(path, "a", encoding="utf-8", newline="\n") as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    return path
 
 
 def append_quote(fac: str, ev: str, quote: str) -> str:
     """追加一条摘录到侧车（明文 jsonl，不塞进 L2 正文，保持 markdown 可读）。"""
-    os.makedirs(STATE_DIR, exist_ok=True)
-    path = os.path.join(STATE_DIR, "l2-quotes.jsonl")
-    with open(path, "a", encoding="utf-8", newline="\n") as f:
-        f.write(json.dumps({"v": 1, "fac": fac, "ev": ev, "quote": quote},
-                           ensure_ascii=False) + "\n")
-    return path
+    return _append_sidecar("l2-quotes.jsonl",
+                           {"v": 1, "fac": fac, "ev": ev, "quote": quote})
 
 
 def _stale_payload(scope: str, res: dict) -> dict:
@@ -397,12 +419,17 @@ def _stale_payload(scope: str, res: dict) -> dict:
         "usable": res["usable"],
         "broken": res["broken"],
         "items": [
-            {k: it.get(k) for k in ("fac", "line", "day", "text", "ev", "meta",
-                                    "usable", "reasons", "missing")}
+            {k: it.get(k) for k in ("fac", "line", "day", "text", "ev", "effective_ev",
+                                    "meta", "usable", "reasons", "missing",
+                                    "removed", "rebound_from", "rebound_to", "quote_stale")}
             for it in res["items"]
         ],
         "conflicts": res["conflicts"],
+        "removed": res.get("removed", 0),
+        "rebinds": res.get("rebinds", []),
+        "stale_quotes": res.get("stale_quotes", []),
         "orphan_quotes": res.get("orphan_quotes", []),
+        "orphan_rebinds": res.get("orphan_rebinds", []),
     }
 
 
@@ -476,6 +503,70 @@ def cmd_fact_add(args) -> int:
     return 0
 
 
+def cmd_fact_rebind(args) -> int:
+    """把一条事实的证据重挂到新的 L1 轮次；旧证据写进侧车，可审计。"""
+    scope = scope_of(args)
+    ensure_tree(scope)
+    fac = (args.fac or "").strip()
+    ev = (args.evidence or "").strip()
+    if not fac or not ev:
+        print("[error] 需要 --fac 与 --evidence", file=sys.stderr)
+        return 2
+    facts = {it["fac"]: it for it in l2_facts(scope)}
+    if fac not in facts:
+        print(f"[error] 找不到该事实：{fac}（用 fact-list --all 看 [fac: …]）", file=sys.stderr)
+        return 2
+    rows = {r.get("turn_id"): r for r in read_l1(scope)}
+    if ev not in rows:
+        print(f"[error] 新证据不存在: {ev}", file=sys.stderr)
+        return 2
+
+    quote = (getattr(args, "quote", None) or "").strip()
+    if quote:
+        excerpt = rows[ev].get("excerpt") or rows[ev].get("summary") or ""
+        if _l2.normalize(quote) not in _l2.normalize(excerpt):
+            msg = "[error] 摘录未出现在新的证据记录中"
+            if excerpt.endswith("…[截断]"):
+                msg += "（该轮 excerpt 已截断到 800 字符，换一条更靠前的原文）"
+            print(msg, file=sys.stderr)
+            return 2
+
+    old = list(facts[fac].get("ev") or [])
+    now = dt.datetime.now().astimezone().isoformat(timespec="seconds")
+    _append_sidecar("l2-rebind.jsonl", {
+        "v": 1, "fac": fac, "old_ev": old, "new_ev": ev,
+        "reason": (args.reason or "").strip(), "at": now,
+    })
+    if quote:
+        append_quote(fac, ev, quote)
+    print(f"已重挂证据：{fac}  {','.join(old) or '（空）'} → {ev}")
+    print("（L2 正文未改；旧证据记在 state/l2-rebind.jsonl）")
+    return 0
+
+
+def cmd_fact_remove(args) -> int:
+    """把一条事实标记为已移除：L2 正文保留，读取与校验都不再计它。"""
+    scope = scope_of(args)
+    ensure_tree(scope)
+    fac = (args.fac or "").strip()
+    if not fac:
+        print("[error] 需要 --fac", file=sys.stderr)
+        return 2
+    facts = {it["fac"]: it for it in l2_facts(scope)}
+    if fac not in facts:
+        print(f"[error] 找不到该事实：{fac}（用 fact-list --all 看 [fac: …]）", file=sys.stderr)
+        return 2
+    if fac in l2_removed():
+        print(f"[skip] 已移除：{fac}")
+        return 0
+    now = dt.datetime.now().astimezone().isoformat(timespec="seconds")
+    _append_sidecar("l2-removed.jsonl", {
+        "v": 1, "fac": fac, "reason": (args.reason or "").strip(), "at": now,
+    })
+    print(f"已移除事实：{fac}（L2 正文保留，读取时忽略）")
+    return 0
+
+
 def cmd_fact_list(args) -> int:
     scope = scope_of(args)
     path = l2_path(scope)
@@ -494,18 +585,31 @@ def cmd_fact_list(args) -> int:
             continue
         line = it["raw"]
         if not it["usable"]:
-            line += f"  [stale: {','.join(it['reasons'])}]"
+            if it["removed"]:
+                line += "  [removed]"
+            else:
+                line += f"  [stale: {','.join(it['reasons'])}]"
+        if it.get("rebound_to"):
+            line += (f"  [rebind: {','.join(it.get('rebound_from') or []) or '（空）'}"
+                     f" → {it['rebound_to']}]")
         slot = (it.get("meta") or {}).get("slot")
-        if show_all and slot:
-            line += f"  [slot: {slot}]"
+        if show_all:
+            if slot:
+                line += f"  [slot: {slot}]"
+            line += f"  [fac: {it['fac']}]"
         print(line)
         shown += 1
 
     if not shown:
         print("（无可用事实）")
-    hidden = res["total"] - res["usable"]
-    if hidden and not show_all:
-        print(f"（{hidden} 条因证据失效未显示，用 --all 查看）")
+    hidden_broken, hidden_removed = res["broken"], res["removed"]
+    if not show_all and (hidden_broken or hidden_removed):
+        parts = []
+        if hidden_broken:
+            parts.append(f"{hidden_broken} 条因证据失效未显示")
+        if hidden_removed:
+            parts.append(f"{hidden_removed} 条已移除")
+        print(f"（{'，'.join(parts)}，用 --all 查看）")
     if res["conflicts"]:
         print(f"（slot 冲突 {len(res['conflicts'])} 组，跑 verify 查看）")
     return 0
@@ -529,6 +633,15 @@ def cmd_verify(args) -> int:
         if c.get("excluded_stale"):
             line += f"；另有 {len(c['excluded_stale'])} 条 stale 未参与判定"
         print(line, file=stream)
+    for it in res["items"]:
+        if it.get("rebound_to"):
+            print(f"[rebind] {it['fac']}：{','.join(it.get('rebound_from') or []) or '（空）'}"
+                  f" → {it['rebound_to']}", file=stream)
+    if res.get("stale_quotes"):
+        print(f"[warn] {len(res['stale_quotes'])} 条 quote 挂在旧证据上"
+              f"（rebind 后未更新，用 fact-rebind --quote 重挂）", file=stream)
+    if res.get("orphan_rebinds"):
+        print(f"[warn] {len(res['orphan_rebinds'])} 条 rebind 记录找不到对应事实", file=stream)
     if res.get("orphan_quotes"):
         print(f"[warn] {len(res['orphan_quotes'])} 条 quote 记录找不到对应事实"
               f"（L2 正文改过字就会这样，侧车键随正文漂移）", file=stream)
@@ -538,7 +651,10 @@ def cmd_verify(args) -> int:
     elif not os.path.exists(path):
         print("（L2 为空，无需校验）")
     else:
-        print(f"校验完成：{res['total']} 条事实，断链 {res['broken']} 条，可用 {res['usable']} 条", file=stream)
+        summary = f"校验完成：{res['total']} 条事实，断链 {res['broken']} 条，可用 {res['usable']} 条"
+        if res["removed"]:
+            summary += f"，已移除 {res['removed']} 条"
+        print(summary, file=stream)
         print(f"（结果已写入 {os.path.relpath(state_path, ROOT)}）", file=stream)
 
     code = 1 if res["broken"] else 0
@@ -1376,6 +1492,8 @@ def build_parser() -> argparse.ArgumentParser:
         ("recall", cmd_recall),
         ("digest", cmd_digest),
         ("fact-add", cmd_fact_add),
+        ("fact-rebind", cmd_fact_rebind),
+        ("fact-remove", cmd_fact_remove),
         ("fact-list", cmd_fact_list),
         ("verify", cmd_verify),
         ("forget", cmd_forget),
@@ -1434,6 +1552,14 @@ def build_parser() -> argparse.ArgumentParser:
                             help="稳定的语义键（字母数字 _ . -，1-120 字符），同键多值即冲突")
             sp.add_argument("--quote", default=None,
                             help="该事实所依据的原文片段（1-200 字，只能配单条 --evidence）")
+        if name == "fact-rebind":
+            sp.add_argument("--fac", required=True, help="要用 fact-list --all 里的 [fac: …]")
+            sp.add_argument("--evidence", required=True, help="新的 L1 turn_id")
+            sp.add_argument("--quote", default=None, help="顺带把摘录改挂到新证据上")
+            sp.add_argument("--reason", default=None, help="重挂原因（审计用）")
+        if name == "fact-remove":
+            sp.add_argument("--fac", required=True, help="要用 fact-list --all 里的 [fac: …]")
+            sp.add_argument("--reason", default=None, help="移除原因（审计用）")
         if name == "profile":
             sp.add_argument("--build", action="store_true", help="生成 profile.md 与 recent.md")
             sp.add_argument("--check", action="store_true", help="严格校验画像结构（0/1/3）")
